@@ -5,14 +5,17 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { soundEngine } from './audio/soundEngine';
+import { calculateDraftMetrics, createDraftSession, DraftScreen } from './components/DraftScreen';
 import { HomeHub } from './components/HomeHub';
 import { MatchCanvas } from './components/MatchCanvas';
 import { SquadScreen } from './components/SquadScreen';
 import { StoreScreen } from './components/StoreScreen';
 import { TopResourceBar } from './components/TopResourceBar';
 import { TournamentScreen } from './components/TournamentScreen';
-import { PLAYER_MAP, TOURNAMENT_ROUNDS } from './data/players';
+import { DRAFT_CHALLENGE_STAGES, PLAYER_MAP, TOURNAMENT_ROUNDS } from './data/players';
 import {
+  DraftSession,
+  DraftSquadSlot,
   FormationId,
   MatchConfig,
   MatchResult,
@@ -29,6 +32,8 @@ export default function App() {
   const [screen, setScreen] = useState<ScreenId>('home');
   const [activeMatch, setActiveMatch] = useState<MatchConfig | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [draftSession, setDraftSession] = useState<DraftSession>(() => createDraftSession('4-3-3'));
+  const [draftActiveSlot, setDraftActiveSlot] = useState<number>(0);
 
   useEffect(() => {
     soundEngine.setMuted(saveData.isMuted);
@@ -169,6 +174,56 @@ export default function App() {
     }));
   };
 
+  const handleSelectDraftSlot = (slotIdx: number) => {
+    soundEngine.playUI();
+    setDraftActiveSlot(slotIdx);
+    if (draftSession.status !== 'drafting') return;
+  };
+
+  const handlePickDraftCard = (slotIdx: number, choice: DraftSquadSlot) => {
+    soundEngine.playUpgrade();
+    setDraftSession((prev) => {
+      const nextPicked = [...prev.pickedSlots];
+      nextPicked[slotIdx] = choice;
+      const allFilled = nextPicked.every(Boolean);
+      if (!allFilled) {
+        const nextEmpty = nextPicked.findIndex((s, i) => !s && i > slotIdx);
+        const fallbackEmpty = nextEmpty !== -1 ? nextEmpty : nextPicked.findIndex((s) => !s);
+        if (fallbackEmpty !== -1) {
+          setDraftActiveSlot(fallbackEmpty);
+        }
+      }
+      return {
+        ...prev,
+        pickedSlots: nextPicked,
+        status: allFilled ? 'ready' : 'drafting',
+      };
+    });
+  };
+
+  const handleResetDraft = (formation: FormationId) => {
+    soundEngine.playUI();
+    setDraftSession(createDraftSession(formation));
+    setDraftActiveSlot(0);
+  };
+
+  const handleStartDraftMatch = () => {
+    if (draftSession.pickedSlots.some((s) => !s)) return;
+    const customSquad = draftSession.pickedSlots as DraftSquadSlot[];
+    const metrics = calculateDraftMetrics(draftSession);
+    const stageInfo = DRAFT_CHALLENGE_STAGES[draftSession.challengeStage];
+    soundEngine.playUI();
+    setActiveMatch({
+      mode: 'draft',
+      draftStage: draftSession.challengeStage,
+      customSquad,
+      customFormation: draftSession.formation,
+      customTeamGen: metrics.draftTeamGen + (metrics.chemistry >= 26 ? 2 : 0),
+      opponent: stageInfo.opponent,
+    });
+    setScreen('match');
+  };
+
   const handleFinishMatch = (result: MatchResult) => {
     soundEngine.playUpgrade();
     setSaveData((prev) => {
@@ -212,24 +267,50 @@ export default function App() {
         }
       }
 
+      const draftWonFinal =
+        result.mode === 'draft' && result.draftStage === 2 && result.won;
+
       return {
         ...prev,
         waferPieces: prev.waferPieces + totalWaferEarned,
         goldChocolates: prev.goldChocolates + result.goldChocolateReward,
         matchesPlayed: prev.matchesPlayed + 1,
         matchesWon: prev.matchesWon + (result.won ? 1 : 0),
+        draftWins: prev.draftWins + (draftWonFinal ? 1 : 0),
         tournament: nextTournament,
       };
     });
 
-    const returnScreen = result.mode === 'tournament' ? 'tournament' : 'home';
+    if (result.mode === 'draft' && result.draftStage) {
+      setDraftSession((prev) => {
+        if (!result.won) {
+          return { ...prev, status: 'eliminated' };
+        }
+        if (result.draftStage === 1) {
+          return { ...prev, challengeStage: 2, status: 'ready' };
+        }
+        return { ...prev, status: 'completed' };
+      });
+    }
+
+    const returnScreen =
+      result.mode === 'tournament'
+        ? 'tournament'
+        : result.mode === 'draft'
+          ? 'draft'
+          : 'home';
     setActiveMatch(null);
     setScreen(returnScreen);
   };
 
   const handleAbortMatch = () => {
     soundEngine.playUI();
-    const returnScreen = activeMatch?.mode === 'tournament' ? 'tournament' : 'home';
+    const returnScreen =
+      activeMatch?.mode === 'tournament'
+        ? 'tournament'
+        : activeMatch?.mode === 'draft'
+          ? 'draft'
+          : 'home';
     setActiveMatch(null);
     setScreen(returnScreen);
   };
@@ -272,6 +353,18 @@ export default function App() {
           saveData={saveData}
           onBuyPlayer={handleBuyPlayer}
           onNavigate={handleNavigate}
+        />
+      )}
+
+      {screen === 'draft' && (
+        <DraftScreen
+          saveData={saveData}
+          draftSession={draftSession}
+          activeSlotIdx={draftActiveSlot}
+          onSelectSlot={handleSelectDraftSlot}
+          onPickCard={handlePickDraftCard}
+          onResetDraft={handleResetDraft}
+          onStartDraftMatch={handleStartDraftMatch}
         />
       )}
 

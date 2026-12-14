@@ -1,4 +1,4 @@
-export type ScreenId = 'home' | 'squad' | 'store' | 'tournament' | 'match';
+export type ScreenId = 'home' | 'squad' | 'store' | 'draft' | 'tournament' | 'match';
 
 export type Position = 'KL' | 'STP' | 'SLB' | 'SĞB' | 'MO' | 'MOO' | 'SLK' | 'SĞK' | 'SNT';
 
@@ -78,15 +78,35 @@ export interface TournamentState {
   trophiesWon: number;
 }
 
+export interface DraftSquadSlot {
+  player: Player;
+  gen: number;
+}
+
+export interface DraftSession {
+  formation: FormationId;
+  /** Selected card per slot index (0..10) */
+  pickedSlots: (DraftSquadSlot | null)[];
+  /** Pre-rolled 3 candidate choices per slot index */
+  slotChoices: DraftSquadSlot[][];
+  challengeStage: 1 | 2;
+  status: 'drafting' | 'ready' | 'eliminated' | 'completed';
+}
+
 export interface MatchConfig {
-  mode: 'quick' | 'tournament';
+  mode: 'quick' | 'tournament' | 'draft';
   tournamentRound?: TournamentRoundKey;
+  draftStage?: 1 | 2;
+  customSquad?: DraftSquadSlot[];
+  customFormation?: FormationId;
+  customTeamGen?: number;
   opponent: OpponentClub;
 }
 
 export interface MatchResult {
-  mode: 'quick' | 'tournament';
+  mode: 'quick' | 'tournament' | 'draft';
   tournamentRound?: TournamentRoundKey;
+  draftStage?: 1 | 2;
   opponent: OpponentClub;
   playerGoals: number;
   opponentGoals: number;
@@ -110,5 +130,6 @@ export interface SaveData {
   tournament: TournamentState;
   matchesPlayed: number;
   matchesWon: number;
+  draftWins: number;
   isMuted: boolean;
 }

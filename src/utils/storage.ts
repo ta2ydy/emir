@@ -24,6 +24,7 @@ export function createInitialSaveData(): SaveData {
     },
     matchesPlayed: 0,
     matchesWon: 0,
+    draftWins: 0,
     isMuted: false,
   };
 }
@@ -93,6 +94,7 @@ export function loadSaveData(): SaveData {
           : initial.tournament,
       matchesPlayed: typeof parsed.matchesPlayed === 'number' ? parsed.matchesPlayed : 0,
       matchesWon: typeof parsed.matchesWon === 'number' ? parsed.matchesWon : 0,
+      draftWins: typeof parsed.draftWins === 'number' ? parsed.draftWins : 0,
       isMuted: Boolean(parsed.isMuted),
     };
   } catch {
@@ -138,3 +140,4 @@ export function getUpgradeCost(player: Player, currentGen: number): number {
   const step = Math.max(0, currentGen - 100);
   return 16 + Math.floor(step * 2.1);
 }
+

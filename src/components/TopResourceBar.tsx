@@ -26,6 +26,7 @@ export const TopResourceBar: React.FC<TopResourceBarProps> = ({
     { id: 'home', label: 'Ana Merkez' },
     { id: 'squad', label: 'Kadro' },
     { id: 'store', label: 'Mağaza' },
+    { id: 'draft', label: 'Draft' },
     { id: 'tournament', label: 'Turnuva' },
   ];
 

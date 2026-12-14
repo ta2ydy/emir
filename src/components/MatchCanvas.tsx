@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Pause, Play, LogOut, Smartphone, Volume2, VolumeX } from 'lucide-react';
 import { soundEngine } from '../audio/soundEngine';
-import { FORMATIONS, PLAYER_MAP, TOURNAMENT_ROUNDS } from '../data/players';
+import { DRAFT_CHALLENGE_STAGES, FORMATIONS, PLAYER_MAP, TOURNAMENT_ROUNDS } from '../data/players';
 import { MatchConfig, MatchResult, SaveData } from '../types/game';
 import { DessertEmblem, WaferIcon } from './DessertEmblem';
 
@@ -129,6 +129,8 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
   const keysRef = useRef<Set<string>>(new Set());
   const joystickVecRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const pendingActionRef = useRef<'pass' | 'shoot' | 'power' | null>(null);
+  const touchPressHeldRef = useRef(false);
+  const pressLatchRef = useRef(0);
 
   const [paused, setPaused] = useState(false);
   const pausedRef = useRef(false);
@@ -148,6 +150,9 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
     chocolateSeconds: 0,
     goalBanner: '' as string,
     controlledName: '',
+    pressStamina: 100,
+    pressCooldown: 0,
+    pressActive: false,
   });
 
   const [finalResult, setFinalResult] = useState<MatchResult | null>(null);
@@ -199,14 +204,16 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
   }, []);
 
   const buildTeams = useCallback((): SimPlayer[] => {
-    const formation = FORMATIONS[saveData.formation];
+    const activeFormation = matchConfig.customFormation ?? saveData.formation;
+    const formation = FORMATIONS[activeFormation];
     const players: SimPlayer[] = [];
 
     // User Starting 11 (left half, attacking right)
     formation.slots.forEach((slot, idx) => {
+      const draftSlot = matchConfig.mode === 'draft' ? matchConfig.customSquad?.[idx] : undefined;
       const pId = saveData.startingElevenIds[idx];
-      const data = PLAYER_MAP[pId];
-      const gen = saveData.playerGens[pId] ?? data?.baseGen ?? 106;
+      const data = draftSlot?.player ?? PLAYER_MAP[pId];
+      const gen = draftSlot?.gen ?? saveData.playerGens[pId] ?? data?.baseGen ?? 106;
       const hx = PITCH_LEFT + slot.matchX * PITCH_W;
       const hy = PITCH_TOP + slot.matchY * PITCH_H;
       players.push({
@@ -274,7 +281,15 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
     });
 
     return players;
-  }, [saveData.formation, saveData.startingElevenIds, saveData.playerGens, matchConfig.opponent.gen]);
+  }, [
+    saveData.formation,
+    saveData.startingElevenIds,
+    saveData.playerGens,
+    matchConfig.opponent.gen,
+    matchConfig.mode,
+    matchConfig.customSquad,
+    matchConfig.customFormation,
+  ]);
 
   // Main Game Loop Effect
   useEffect(() => {
@@ -315,6 +330,11 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
     let riverAnimPhase = 0;
     let matchEnded = false;
     let hudSyncAccum = 0;
+    let pressStamina = 100;
+    let pressCooldown = 0;
+    let pressActive = false;
+    let pressingMateId = '';
+    let pressBannerTimer = 0;
 
     const resetPositionsForKickoff = (kickoffTeam: 'player' | 'opponent') => {
       players.forEach((p) => {
@@ -421,11 +441,20 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
         } else {
           bonusWaferReward = 15;
         }
+      } else if (matchConfig.mode === 'draft' && matchConfig.draftStage) {
+        const stageInfo = DRAFT_CHALLENGE_STAGES[matchConfig.draftStage];
+        if (won) {
+          bonusWaferReward = stageInfo.waferReward;
+          goldChocolateReward = stageInfo.goldReward;
+        } else {
+          bonusWaferReward = 25;
+        }
       }
 
       const result: MatchResult = {
         mode: matchConfig.mode,
         tournamentRound: matchConfig.tournamentRound,
+        draftStage: matchConfig.draftStage,
         opponent: matchConfig.opponent,
         playerGoals,
         opponentGoals,
@@ -537,6 +566,9 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
       if (key === ' ') pendingActionRef.current = 'pass';
       if (key === 'e') pendingActionRef.current = 'shoot';
       if (e.key === 'Shift') pendingActionRef.current = 'power';
+      if ((key === 'q' || key === 'c') && !e.repeat) {
+        pressLatchRef.current = 0.45;
+      }
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
@@ -621,7 +653,7 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
         timeLeft -= dt;
         if (timeLeft <= 0) {
           timeLeft = 0;
-          if (matchConfig.mode === 'tournament' && playerGoals === opponentGoals) {
+          if ((matchConfig.mode === 'tournament' || matchConfig.mode === 'draft') && playerGoals === opponentGoals) {
             goldenGoal = true;
             goalBanner = 'ALTIN GOL UZATMASI!';
           } else {
@@ -730,6 +762,43 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
         }
       }
 
+      // PRES (Team Press / Second Defender Press) mechanic
+      if (pressLatchRef.current > 0) {
+        pressLatchRef.current = Math.max(0, pressLatchRef.current - dt);
+      }
+      if (pressCooldown > 0) {
+        pressCooldown = Math.max(0, pressCooldown - dt);
+      }
+      if (pressBannerTimer > 0) {
+        pressBannerTimer = Math.max(0, pressBannerTimer - dt);
+      }
+
+      const pressInputHeld =
+        keysRef.current.has('q') ||
+        keysRef.current.has('c') ||
+        touchPressHeldRef.current ||
+        pressLatchRef.current > 0;
+      const opponentHasBall = Boolean(ball.ownerId && ball.ownerId.startsWith('o_'));
+
+      if (pressInputHeld && opponentHasBall && pressCooldown <= 0 && pressStamina > 0 && closestPlayerMateId) {
+        if (!pressActive) {
+          pressBannerTimer = 1.1;
+          soundEngine.playUI();
+        }
+        pressActive = true;
+        pressingMateId = closestPlayerMateId;
+        pressStamina = Math.max(0, pressStamina - 32 * dt);
+        if (pressStamina <= 0) {
+          pressCooldown = 2.4;
+          pressActive = false;
+          pressingMateId = '';
+        }
+      } else {
+        pressActive = false;
+        pressingMateId = '';
+        pressStamina = Math.min(100, pressStamina + (pressCooldown > 0 ? 16 : 24) * dt);
+      }
+
       const ballShiftX = (ball.x - CANVAS_W / 2) * 0.42;
 
       // Update all 22 players
@@ -794,6 +863,19 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
               performPass(p, -1, (Math.random() - 0.5) * 0.9);
             }
           }
+        } else if (pressActive && p.id === pressingMateId) {
+          // Aggressive Second-Defender Press toward opponent ball carrier
+          const carrier = players.find((c) => c.id === ball.ownerId);
+          const tx = carrier ? carrier.x : ball.x;
+          const ty = carrier ? carrier.y : ball.y;
+          const dx = tx - p.x;
+          const dy = ty - p.y;
+          const d = Math.hypot(dx, dy) || 1;
+          const pressSpeed = maxSpeed * 1.28;
+          p.vx = (dx / d) * pressSpeed;
+          p.vy = (dy / d) * pressSpeed;
+          p.facingX = dx / d;
+          p.facingY = dy / d;
         } else {
           // Off-ball AI positioning & pressing
           let targetX = p.homeX + ballShiftX;
@@ -877,12 +959,14 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
             for (const opp of players) {
               if (opp.team === owner.team || opp.stunTimer > 0) continue;
               const d = Math.hypot(opp.x - ball.x, opp.y - ball.y);
-              if (d < 22) {
+              const isPressingMate = pressActive && opp.id === pressingMateId;
+              const stealRange = isPressingMate ? 28 : 22;
+              if (d < stealRange) {
                 ball.ownerId = opp.id;
                 ball.lastTouchTeam = opp.team;
                 ball.lastTouchName = opp.name;
                 ball.pickupCooldown = 0.35;
-                owner.stunTimer = 0.45;
+                owner.stunTimer = isPressingMate ? 0.6 : 0.45;
                 soundEngine.playKick();
                 if (opp.team === 'player') {
                   controlledId = opp.id;
@@ -1037,6 +1121,9 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
           chocolateSeconds: Number(ball.chocolateTimer.toFixed(1)),
           goalBanner,
           controlledName: controlledPlayer?.shortName ?? '',
+          pressStamina: Math.round(pressStamina),
+          pressCooldown: Number(pressCooldown.toFixed(1)),
+          pressActive,
         });
       }
     };
@@ -1220,6 +1307,7 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
       const sortedPlayers = [...players].sort((a, b) => a.y - b.y);
       for (const p of sortedPlayers) {
         const isControlled = p.id === controlledId;
+        const isPressingMate = pressActive && p.id === pressingMateId;
 
         // Shadow
         ctx.fillStyle = 'rgba(26, 11, 7, 0.35)';
@@ -1234,6 +1322,22 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
           ctx.beginPath();
           ctx.ellipse(p.x, p.y + 11, 18, 9, 0, 0, Math.PI * 2);
           ctx.stroke();
+        }
+
+        // Glowing red/orange pulsing ring under pressing teammate
+        if (isPressingMate) {
+          const pulse = 0.5 + 0.5 * Math.sin(riverAnimPhase * 9);
+          const ringRx = 19 + pulse * 5;
+          const ringRy = 10 + pulse * 2.5;
+          ctx.save();
+          ctx.strokeStyle = pulse > 0.5 ? '#EF4444' : '#F97316';
+          ctx.lineWidth = 3.5;
+          ctx.shadowColor = '#EF4444';
+          ctx.shadowBlur = 14;
+          ctx.beginPath();
+          ctx.ellipse(p.x, p.y + 11, ringRx, ringRy, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
         }
 
         // Jersey body
@@ -1262,8 +1366,14 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
         ctx.textBaseline = 'middle';
         ctx.fillText(String(p.jerseyNumber), p.x, p.y + 0.5);
 
-        // Name tag for controlled player or ball carrier
-        if (isControlled || ball.ownerId === p.id) {
+        // Name tag for controlled player, pressing teammate, or ball carrier
+        if (isPressingMate) {
+          ctx.fillStyle = 'rgba(185, 28, 28, 0.92)';
+          ctx.fillRect(p.x - 36, p.y - 31, 72, 16);
+          ctx.fillStyle = '#FEF08A';
+          ctx.font = '800 10px "Plus Jakarta Sans", sans-serif';
+          ctx.fillText('PRES AKTİF!', p.x, p.y - 23);
+        } else if (isControlled || ball.ownerId === p.id) {
           ctx.fillStyle = 'rgba(22, 11, 7, 0.85)';
           ctx.fillRect(p.x - 40, p.y - 30, 80, 15);
           ctx.fillStyle = isControlled ? '#FDE047' : '#FFF8F0';
@@ -1361,7 +1471,7 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
         ctx.restore();
       }
 
-      // 10. CELEBRATION / GOLDEN GOAL BANNER
+      // 10. CELEBRATION / GOLDEN GOAL / PRES CALLOUT BANNER
       if (goalBanner) {
         ctx.fillStyle = 'rgba(22, 11, 7, 0.84)';
         ctx.fillRect(CANVAS_W / 2 - 280, CANVAS_H / 2 - 48, 560, 96);
@@ -1374,6 +1484,18 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(goalBanner, CANVAS_W / 2, CANVAS_H / 2);
+      } else if (pressBannerTimer > 0 && pressActive) {
+        ctx.fillStyle = 'rgba(153, 27, 27, 0.88)';
+        ctx.fillRect(CANVAS_W / 2 - 110, PITCH_TOP + 12, 220, 34);
+        ctx.strokeStyle = '#FB923C';
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(CANVAS_W / 2 - 110, PITCH_TOP + 12, 220, 34);
+
+        ctx.fillStyle = '#FEF08A';
+        ctx.font = '800 20px "Barlow Condensed", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('PRES AKTİF!', CANVAS_W / 2, PITCH_TOP + 29);
       }
 
       ctx.restore();
@@ -1449,7 +1571,7 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
         <div className="flex items-center gap-2 sm:gap-4">
           <div className="flex items-center gap-2 rounded-xl border border-amber-400/35 bg-[#2A150D] px-2.5 py-1">
             <span className="text-[11px] sm:text-xs font-bold text-amber-200 whitespace-nowrap">
-              TATLI FC ({teamGen})
+              {matchConfig.mode === 'draft' ? 'DRAFT XI' : 'TATLI FC'} ({matchConfig.customTeamGen ?? teamGen})
             </span>
             <span className="font-display text-2xl sm:text-3xl font-extrabold text-amber-300 tabular-nums leading-none">
               {hudState.playerGoals}
@@ -1468,15 +1590,32 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
           </div>
         </div>
 
-        {/* Center: Chocolate Boost & Wafer Counter */}
+        {/* Center: Chocolate Boost & Pres Stamina Status */}
         <div className="hidden md:flex items-center gap-3">
-          {hudState.chocolateSeconds > 0 ? (
+          {hudState.pressActive ? (
+            <div className="rounded-xl border border-orange-400/70 bg-rose-950/85 px-3 py-1 text-xs font-extrabold text-amber-200 tabular-nums">
+              PRES AKTİF! · Enerji %{hudState.pressStamina}
+            </div>
+          ) : hudState.chocolateSeconds > 0 ? (
             <div className="rounded-xl border border-amber-400/50 bg-amber-950/70 px-3 py-1 text-xs font-extrabold text-amber-200 tabular-nums">
               Çikolatalı Dondurma (1.5x Hız/Güç) · {hudState.chocolateSeconds}s
             </div>
           ) : (
-            <div className="text-xs text-amber-100/70">
-              Topu Çikolata Nehri&apos;ne sür → 1.5x Güç!
+            <div className="flex items-center gap-2 text-xs text-amber-100/80">
+              <span>PRES (Q/C):</span>
+              <div className="h-2 w-20 overflow-hidden rounded-full bg-black/50 border border-amber-500/25">
+                <div
+                  className={`h-full transition-all duration-100 ${
+                    hudState.pressCooldown > 0 ? 'bg-rose-500' : 'bg-orange-400'
+                  }`}
+                  style={{ width: `${hudState.pressStamina}%` }}
+                />
+              </div>
+              {hudState.pressCooldown > 0 && (
+                <span className="font-mono-num text-[11px] text-rose-300 tabular-nums">
+                  {hudState.pressCooldown}s
+                </span>
+              )}
             </div>
           )}
         </div>
@@ -1561,8 +1700,49 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
               />
             </div>
 
-            {/* Right Action Buttons: PAS, ŞUT, SERT ŞUT */}
-            <div className="absolute bottom-5 right-5 z-20 flex items-end gap-3 touch-none">
+            {/* Right Action Buttons: PRES, PAS, ŞUT, SERT ŞUT */}
+            <div className="absolute bottom-5 right-5 z-20 flex items-end gap-2.5 sm:gap-3 touch-none">
+              {/* PRES Button with Stamina / Cooldown Bar */}
+              <div className="flex flex-col items-center gap-1">
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    touchPressHeldRef.current = true;
+                    pressLatchRef.current = 0.45;
+                  }}
+                  onPointerUp={() => {
+                    touchPressHeldRef.current = false;
+                  }}
+                  onPointerCancel={() => {
+                    touchPressHeldRef.current = false;
+                  }}
+                  onPointerLeave={() => {
+                    touchPressHeldRef.current = false;
+                  }}
+                  className={`flex h-15 w-15 sm:h-16 sm:w-16 flex-col items-center justify-center rounded-full border-2 font-display text-base sm:text-lg font-extrabold text-white shadow-lg transition-transform active:scale-90 cursor-pointer ${
+                    hudState.pressActive
+                      ? 'border-yellow-200 bg-rose-600 shadow-[0_0_20px_rgba(239,68,68,0.7)]'
+                      : hudState.pressCooldown > 0
+                        ? 'border-white/30 bg-slate-700/80 text-white/60'
+                        : 'border-orange-200 bg-orange-600/90'
+                  }`}
+                >
+                  <span>PRES</span>
+                  <span className="text-[9px] font-sans font-bold leading-none opacity-90">
+                    {hudState.pressCooldown > 0 ? `${hudState.pressCooldown}s` : `%${hudState.pressStamina}`}
+                  </span>
+                </button>
+                <div className="h-1.5 w-14 overflow-hidden rounded-full bg-black/70 border border-white/25">
+                  <div
+                    className={`h-full transition-all duration-100 ${
+                      hudState.pressCooldown > 0 ? 'bg-rose-500' : 'bg-orange-400'
+                    }`}
+                    style={{ width: `${hudState.pressStamina}%` }}
+                  />
+                </div>
+              </div>
+
               <button
                 type="button"
                 onPointerDown={(e) => {
@@ -1601,14 +1781,16 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
       </div>
 
       {/* Bottom Desktop Hint Strip */}
-      <div className="hidden sm:flex items-center justify-center gap-6 border-t border-amber-500/15 bg-[#190B06] py-1.5 text-[11px] text-amber-100/70">
-        <span>Hareket: WASD / Ok Tuşları</span>
+      <div className="hidden sm:flex items-center justify-center gap-5 border-t border-amber-500/15 bg-[#190B06] py-1.5 text-[11px] text-amber-100/75">
+        <span>Hareket: WASD / Oklar</span>
         <span>·</span>
-        <span>PAS / Oyuncu Değiş: Boşluk</span>
+        <span>PAS: Boşluk</span>
         <span>·</span>
         <span>ŞUT: E</span>
         <span>·</span>
-        <span className="text-amber-300 font-semibold">SERT ŞUT (Gofret Kır!): Shift</span>
+        <span className="text-amber-300 font-semibold">SERT ŞUT: Shift</span>
+        <span>·</span>
+        <span className="text-orange-300 font-semibold">PRES (İkili Baskı): Q / C</span>
         <span>·</span>
         <span>Aktif Oyuncu: {hudState.controlledName}</span>
       </div>
@@ -1651,7 +1833,9 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
               <p className="text-xs font-bold tracking-wide text-amber-300">
                 {finalResult.mode === 'tournament' && finalResult.tournamentRound
                   ? TOURNAMENT_ROUNDS[finalResult.tournamentRound].title.toUpperCase()
-                  : 'HIZLI MAÇ SONUCU'}
+                  : finalResult.mode === 'draft' && finalResult.draftStage
+                    ? DRAFT_CHALLENGE_STAGES[finalResult.draftStage].title.toUpperCase()
+                    : 'HIZLI MAÇ SONUCU'}
               </p>
               <h2 className="mt-1 font-display text-4xl font-extrabold text-white">
                 {finalResult.won ? 'GALİBİYET!' : finalResult.draw ? 'BERABERLİK' : 'MAĞLUBİYET'}
@@ -1660,7 +1844,9 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
 
             <div className="flex items-center justify-center gap-6 rounded-2xl border border-white/10 bg-black/35 py-4 px-5">
               <div className="text-center">
-                <span className="block text-xs font-bold text-amber-200">TATLI FC</span>
+                <span className="block text-xs font-bold text-amber-200">
+                  {finalResult.mode === 'draft' ? 'DRAFT XI' : 'TATLI FC'}
+                </span>
                 <span className="font-display text-5xl font-extrabold text-amber-300 tabular-nums">
                   {finalResult.playerGoals}
                 </span>
@@ -1693,7 +1879,9 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
               </div>
               {finalResult.goldChocolateReward > 0 && (
                 <div className="flex items-center justify-between border-t border-amber-500/20 pt-2">
-                  <span className="font-bold text-yellow-200">Büyük Final Şampiyonluk Ödülü</span>
+                  <span className="font-bold text-yellow-200">
+                    {finalResult.mode === 'draft' ? 'Draft Ödülü' : 'Büyük Final Şampiyonluk Ödülü'}
+                  </span>
                   <span className="font-mono-num font-extrabold text-yellow-300 tabular-nums">
                     +{finalResult.goldChocolateReward} Altın Çikolata
                   </span>

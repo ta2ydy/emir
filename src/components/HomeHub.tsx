@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Trophy, Users, ShoppingBag, Play, Flame, Gamepad2 } from 'lucide-react';
+import { Trophy, Users, ShoppingBag, Play, Flame, Gamepad2, Layers } from 'lucide-react';
 import { FORMATIONS, PLAYER_MAP, QUICK_MATCH_OPPONENTS, TOURNAMENT_ROUNDS } from '../data/players';
 import { OpponentClub, SaveData, ScreenId } from '../types/game';
 import { PlayerCard } from './PlayerCard';
@@ -159,8 +159,8 @@ export const HomeHub: React.FC<HomeHubProps> = ({
         </div>
       </section>
 
-      {/* 3 Navigation Cards: Turnuva, Kadro, Mağaza */}
-      <section className="grid grid-cols-1 md:grid-cols-3 gap-5">
+      {/* 4 Navigation Cards: Turnuva, Draft, Kadro, Mağaza */}
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
         {/* Turnuva Card */}
         <button
           type="button"
@@ -221,6 +221,32 @@ export const HomeHub: React.FC<HomeHubProps> = ({
           </div>
         </button>
 
+        {/* Draft Card */}
+        <button
+          type="button"
+          onClick={() => onNavigate('draft')}
+          className="group relative flex flex-col justify-between rounded-2xl border border-amber-500/25 bg-[#24130C] p-6 text-left transition-all duration-150 hover:-translate-y-1 hover:border-orange-400/60 cursor-pointer"
+        >
+          <div>
+            <div className="flex items-center justify-between">
+              <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-orange-500/15 border border-orange-400/30 text-orange-300">
+                <Layers className="h-6 w-6" />
+              </div>
+              <span className="text-xs font-bold text-orange-300 tabular-nums">
+                {saveData.draftWins} Zafer
+              </span>
+            </div>
+            <h3 className="mt-4 font-display text-2xl font-extrabold text-white">DRAFT MODU</h3>
+            <p className="mt-1.5 text-xs leading-relaxed text-amber-100/75">
+              11 pozisyon için 3 yıldız karttan birini seç, geçici rüya kadroyla 2 maçlık Draft Mücadelesi&apos;ni kazan!
+            </p>
+          </div>
+          <div className="mt-5 flex items-center justify-between border-t border-amber-500/15 pt-3 text-xs font-bold text-orange-300">
+            <span>120-136 GEN Yıldızlar</span>
+            <span className="group-hover:translate-x-1 transition-transform">Gir →</span>
+          </div>
+        </button>
+
         {/* Mağaza Card */}
         <button
           type="button"
@@ -262,7 +288,7 @@ export const HomeHub: React.FC<HomeHubProps> = ({
               </p>
             </div>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
             <div className="rounded-xl bg-[#2B160E] px-3 py-2 border border-amber-500/15">
               <span className="block font-bold text-amber-300">Hareket</span>
               <span className="text-amber-100/80">WASD / Oklar / Joystick</span>
@@ -278,6 +304,10 @@ export const HomeHub: React.FC<HomeHubProps> = ({
             <div className="rounded-xl bg-[#2B160E] px-3 py-2 border border-amber-500/15">
               <span className="block font-bold text-rose-300">SERT ŞUT (Gofret Kır!)</span>
               <span className="text-amber-100/80">Shift Tuşu</span>
+            </div>
+            <div className="rounded-xl bg-[#2B160E] px-3 py-2 border border-orange-500/25">
+              <span className="block font-bold text-orange-300">PRES (İkili Baskı)</span>
+              <span className="text-amber-100/80">Q / C Tuşu</span>
             </div>
           </div>
         </div>
