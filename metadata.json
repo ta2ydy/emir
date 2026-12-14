@@ -1,0 +1,6 @@
+{
+  "name": "Şeker Ligi FC",
+  "description": "Tatlı ve şekerleme dünyasında geçen FC Mobile esintili 2D arcade futbol oyunu.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
