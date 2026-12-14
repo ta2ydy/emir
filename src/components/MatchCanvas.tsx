@@ -54,6 +54,7 @@ interface SimPlayer {
 
 interface WaferBlock {
   team: 'player' | 'opponent';
+  role: 'net' | 'post';
   index: number;
   x: number;
   y: number;
@@ -108,6 +109,7 @@ interface BallState {
   radius: number;
   spin: number;
   ownerId: string | null;
+  lastTouchId: string | null;
   lastTouchTeam: 'player' | 'opponent' | null;
   lastTouchName: string;
   isPowerShot: boolean;
@@ -175,31 +177,56 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
     const blockH = (GOAL_BOTTOM - GOAL_TOP) / count;
 
     for (let i = 0; i < count; i++) {
-      // Left goal (player defends)
+      // Left goal inner back-net wafers (player defends)
       blocks.push({
         team: 'player',
+        role: 'net',
         index: i,
         x: PITCH_LEFT - GOAL_DEPTH,
         y: GOAL_TOP + i * blockH + 2,
-        w: 22,
+        w: 16,
         h: blockH - 4,
         hp: 3,
         maxHp: 3,
         hitFlash: 0,
       });
-      // Right goal (opponent defends)
+      // Right goal inner back-net wafers (opponent defends)
       blocks.push({
         team: 'opponent',
+        role: 'net',
         index: i,
-        x: PITCH_RIGHT + GOAL_DEPTH - 22,
+        x: PITCH_RIGHT + GOAL_DEPTH - 16,
         y: GOAL_TOP + i * blockH + 2,
-        w: 22,
+        w: 16,
         h: blockH - 4,
         hp: 3,
         maxHp: 3,
         hitFlash: 0,
       });
     }
+
+    // Top & bottom wafer goalposts / frame blocks
+    const postSpecs: Array<{ team: 'player' | 'opponent'; x: number; y: number }> = [
+      { team: 'player', x: PITCH_LEFT - GOAL_DEPTH, y: GOAL_TOP - 10 },
+      { team: 'player', x: PITCH_LEFT - GOAL_DEPTH, y: GOAL_BOTTOM - 2 },
+      { team: 'opponent', x: PITCH_RIGHT, y: GOAL_TOP - 10 },
+      { team: 'opponent', x: PITCH_RIGHT, y: GOAL_BOTTOM - 2 },
+    ];
+    postSpecs.forEach((spec, idx) => {
+      blocks.push({
+        team: spec.team,
+        role: 'post',
+        index: 10 + idx,
+        x: spec.x,
+        y: spec.y,
+        w: GOAL_DEPTH,
+        h: 12,
+        hp: 3,
+        maxHp: 3,
+        hitFlash: 0,
+      });
+    });
+
     return blocks;
   }, []);
 
@@ -310,6 +337,7 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
       radius: 13,
       spin: 0,
       ownerId: null,
+      lastTouchId: null,
       lastTouchTeam: null,
       lastTouchName: '',
       isPowerShot: false,
@@ -317,6 +345,14 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
       riverCooldown: 0,
       pickupCooldown: 0,
     };
+
+    const DANCE_NAMES = [
+      'Sütlaç Zıplaması',
+      'Lokum Dansı',
+      'Karamel Kayışı',
+      'Şeker Halayı',
+    ] as const;
+    const CELEBRATION_CHEERS = ['TATLIII!', 'EFSANE!', 'NEFİS GOL!', 'ŞAMPİYON!'] as const;
 
     let controlledId = 'p_9'; // Primary striker
     let playerGoals = 0;
@@ -326,6 +362,11 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
     let goldenGoal = false;
     let goalCelebrationTimer = 0;
     let goalBanner = '';
+    let celebratingTeam: 'player' | 'opponent' | null = null;
+    let celebratingScorerId: string | null = null;
+    let celebrationElapsed = 0;
+    let celebrationDanceIndex = 0;
+    let fireworkCooldown = 0;
     let shakeTimer = 0;
     let riverAnimPhase = 0;
     let matchEnded = false;
@@ -371,6 +412,25 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
           color: colors[i % colors.length],
           shape: shapes[i % shapes.length],
           size: 8 + Math.random() * 8,
+        });
+      }
+    };
+
+    const spawnCandyFireworks = (originX: number, originY: number, count = 28) => {
+      const fireworkColors = ['#FDE047', '#FB7185', '#38BDF8', '#C084FC', '#34D399', '#FB923C'];
+      for (let i = 0; i < count; i++) {
+        const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.25;
+        const speed = 110 + Math.random() * 210;
+        particles.push({
+          x: originX,
+          y: originY,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          size: 3 + Math.random() * 3.5,
+          color: fireworkColors[i % fireworkColors.length],
+          life: 0,
+          maxLife: 0.55 + Math.random() * 0.35,
+          kind: 'spark',
         });
       }
     };
@@ -492,6 +552,7 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
       ball.ownerId = null;
       ball.pickupCooldown = 0.22;
       ball.isPowerShot = false;
+      ball.lastTouchId = carrier.id;
       ball.lastTouchTeam = carrier.team;
       ball.lastTouchName = carrier.name;
 
@@ -526,6 +587,7 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
       ball.ownerId = null;
       ball.pickupCooldown = 0.28;
       ball.isPowerShot = isPower;
+      ball.lastTouchId = carrier.id;
       ball.lastTouchTeam = carrier.team;
       ball.lastTouchName = carrier.name;
       ball.vx = (dx / dist) * rawSpeed;
@@ -636,14 +698,123 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
       }
 
       if (goalCelebrationTimer > 0) {
+        celebrationElapsed += dt;
+
+        // Let ball settle visually inside the goal net during celebration
+        ball.x += ball.vx * dt;
+        ball.y += ball.vy * dt;
+        ball.vx *= 0.86;
+        ball.vy *= 0.86;
+        ball.x = Math.max(PITCH_LEFT - GOAL_DEPTH + 18, Math.min(PITCH_RIGHT + GOAL_DEPTH - 18, ball.x));
+        ball.y = Math.max(GOAL_TOP + ball.radius, Math.min(GOAL_BOTTOM - ball.radius, ball.y));
+
+        // Allow switching the celebration dance interactively with Pass / Shoot / Power Shot
+        const action = pendingActionRef.current;
+        if (action) {
+          pendingActionRef.current = null;
+          celebrationDanceIndex = (celebrationDanceIndex + 1) % DANCE_NAMES.length;
+          soundEngine.playUI();
+          const burstTarget =
+            players.find((p) => p.id === celebratingScorerId) ||
+            players.find((p) => p.team === celebratingTeam && !p.isGk);
+          if (burstTarget) {
+            spawnCandyFireworks(burstTarget.x, burstTarget.y - 12, 24);
+          }
+        }
+
+        // Periodic festive candy firework bursts near the scored goal
+        fireworkCooldown -= dt;
+        if (fireworkCooldown <= 0 && goalCelebrationTimer > 0.7) {
+          fireworkCooldown = 0.48;
+          const goalFxX =
+            celebratingTeam === 'player'
+              ? PITCH_RIGHT - 70 - Math.random() * 110
+              : PITCH_LEFT + 70 + Math.random() * 110;
+          const goalFxY = GOAL_TOP + 20 + Math.random() * (GOAL_BOTTOM - GOAL_TOP - 40);
+          spawnCandyFireworks(goalFxX, goalFxY, 22);
+        }
+
+        // Choreograph celebrating players to dance & huddle joyfully around the scorer
+        if (celebratingTeam) {
+          const scorer =
+            players.find((p) => p.id === celebratingScorerId && p.team === celebratingTeam) ||
+            players.find((p) => p.team === celebratingTeam && !p.isGk);
+          const teamMates = players.filter((p) => p.team === celebratingTeam && !p.isGk);
+
+          if (scorer) {
+            if (celebrationDanceIndex === 2) {
+              // Karamel Kayışı: scorer slides gracefully toward center-pitch while leaving caramel sparks
+              const slideDir = celebratingTeam === 'player' ? -1 : 1;
+              const slideSpeed = Math.max(25, 195 - celebrationElapsed * 95);
+              scorer.x = Math.max(
+                PITCH_LEFT + 60,
+                Math.min(PITCH_RIGHT - 60, scorer.x + slideDir * slideSpeed * dt)
+              );
+              scorer.facingX = -slideDir;
+              scorer.facingY = 0;
+              if (Math.random() < 0.55) {
+                particles.push({
+                  x: scorer.x - slideDir * 10,
+                  y: scorer.y + 8,
+                  vx: -slideDir * (30 + Math.random() * 40),
+                  vy: -15 - Math.random() * 35,
+                  size: 3 + Math.random() * 2.5,
+                  color: Math.random() < 0.5 ? '#FBBF24' : '#F59E0B',
+                  life: 0,
+                  maxLife: 0.4,
+                  kind: 'spark',
+                });
+              }
+            } else {
+              // Gentle celebratory strut
+              scorer.x = Math.max(
+                PITCH_LEFT + 40,
+                Math.min(PITCH_RIGHT - 40, scorer.x + Math.sin(celebrationElapsed * 4) * 26 * dt)
+              );
+            }
+
+            // Teammates jog into a joyful celebration arc around the scorer
+            let mateSlot = 0;
+            for (const mate of teamMates) {
+              if (mate.id === scorer.id) continue;
+              const totalRingMates = Math.max(1, teamMates.length - 1);
+              const baseAngle =
+                (mateSlot / totalRingMates) * Math.PI * 2 +
+                (celebrationDanceIndex === 3 ? celebrationElapsed * 1.15 : 0);
+              const radius = celebrationDanceIndex === 3 ? 68 : 62 + (mateSlot % 2) * 16;
+              const targetX = Math.max(
+                PITCH_LEFT + 28,
+                Math.min(PITCH_RIGHT - 28, scorer.x + Math.cos(baseAngle) * radius)
+              );
+              const targetY = Math.max(
+                PITCH_TOP + 28,
+                Math.min(PITCH_BOTTOM - 28, scorer.y + Math.sin(baseAngle) * radius)
+              );
+              const dx = targetX - mate.x;
+              const dy = targetY - mate.y;
+              const d = Math.hypot(dx, dy);
+              if (d > 4) {
+                const jogSpeed = Math.min(230, d * 3.8);
+                mate.x += (dx / d) * jogSpeed * dt;
+                mate.y += (dy / d) * jogSpeed * dt;
+              }
+              mateSlot++;
+            }
+          }
+        }
+
         goalCelebrationTimer -= dt;
         if (goalCelebrationTimer <= 0) {
+          const kickoffTeam = celebratingTeam === 'player' ? 'opponent' : 'player';
           goalBanner = '';
+          celebratingTeam = null;
+          celebratingScorerId = null;
+          celebrationElapsed = 0;
           if (goldenGoal && playerGoals !== opponentGoals) {
             finishGame();
             return;
           }
-          resetPositionsForKickoff(ball.lastTouchTeam === 'player' ? 'opponent' : 'player');
+          resetPositionsForKickoff(kickoffTeam);
         }
         return;
       }
@@ -826,14 +997,14 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
             p.facingY = inY / m;
           }
         } else if (p.isGk) {
-          // Goalkeeper AI
-          const goalLineX = p.team === 'player' ? PITCH_LEFT + 20 : PITCH_RIGHT - 20;
-          const desiredY = Math.max(GOAL_TOP + 16, Math.min(GOAL_BOTTOM - 16, ball.y));
+          // Balanced Goalkeeper AI (athletic but beatable with angled/power shots)
+          const goalLineX = p.team === 'player' ? PITCH_LEFT + 14 : PITCH_RIGHT - 14;
+          const desiredY = Math.max(GOAL_TOP + 24, Math.min(GOAL_BOTTOM - 24, ball.y));
           const dx = goalLineX - p.x;
           const dy = desiredY - p.y;
-          const gkSpeed = 165 * genSpeedMult;
-          p.vx = Math.max(-gkSpeed, Math.min(gkSpeed, dx * 6));
-          p.vy = Math.max(-gkSpeed, Math.min(gkSpeed, dy * 5.2));
+          const gkSpeed = 108 * (1 + (p.gen - 105) * 0.0035);
+          p.vx = Math.max(-gkSpeed, Math.min(gkSpeed, dx * 4.5));
+          p.vy = Math.max(-gkSpeed, Math.min(gkSpeed, dy * 2.8));
           p.facingX = p.team === 'player' ? 1 : -1;
           p.facingY = 0;
 
@@ -963,6 +1134,7 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
               const stealRange = isPressingMate ? 28 : 22;
               if (d < stealRange) {
                 ball.ownerId = opp.id;
+                ball.lastTouchId = opp.id;
                 ball.lastTouchTeam = opp.team;
                 ball.lastTouchName = opp.name;
                 ball.pickupCooldown = 0.35;
@@ -990,23 +1162,35 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
           ball.isPowerShot = false;
         }
 
-        // Check pickup by players (or GK parry!)
+        // Check pickup by players (or balanced GK save/deflection)
         if (ball.pickupCooldown <= 0) {
           for (const p of players) {
             if (p.stunTimer > 0) continue;
             const d = Math.hypot(p.x - ball.x, p.y - ball.y);
-            const catchRadius = p.isGk ? 28 : 23;
+            const catchRadius = p.isGk ? 20 : 23;
             if (d < catchRadius) {
               const ballSpeed = Math.hypot(ball.vx, ball.vy);
-              if (p.isGk && ballSpeed > 470 && Math.random() < 0.45) {
-                // Powerful shot parried back
-                ball.vx = -ball.vx * 0.52;
-                ball.vy += (Math.random() - 0.5) * 180;
+              if (p.isGk && (ball.isPowerShot || ballSpeed > 510)) {
+                // Fast or Power shots can blast past the keeper; only dead-center hits are parried
+                if (d < 13 && Math.random() < 0.52) {
+                  ball.vx = -ball.vx * 0.48;
+                  ball.vy += (Math.random() - 0.5) * 190;
+                  ball.pickupCooldown = 0.28;
+                  ball.isPowerShot = false;
+                  soundEngine.playKick();
+                } else {
+                  // Shot slips past the keeper into the goal!
+                  continue;
+                }
+              } else if (p.isGk && ballSpeed > 340 && Math.random() < 0.42) {
+                // Modest parry on medium shots
+                ball.vx = -ball.vx * 0.45;
+                ball.vy += (Math.random() - 0.5) * 160;
                 ball.pickupCooldown = 0.25;
-                ball.isPowerShot = false;
                 soundEngine.playKick();
               } else {
                 ball.ownerId = p.id;
+                ball.lastTouchId = p.id;
                 ball.lastTouchTeam = p.team;
                 ball.lastTouchName = p.name;
                 ball.isPowerShot = false;
@@ -1040,68 +1224,119 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
         ball.vx = ball.vx * 0.85 + 75; // River gently carries ball rightwards/alongside
       }
 
-      // DESTRUCTIBLE WAFER BLOCKS & GOAL SCORING
+      // INSTANT GOAL DETECTION (1 Goal = 1 Point) & DESTRUCTIBLE WAFER FRAME/NET
       for (const blk of waferBlocks) {
         blk.hitFlash = Math.max(0, blk.hitFlash - dt);
-        if (blk.hp <= 0) continue;
+      }
 
+      const inGoalMouth = ball.y > GOAL_TOP + 6 && ball.y < GOAL_BOTTOM - 6;
+      const ballSpeedNow = Math.hypot(ball.vx, ball.vy);
+      const isHeavyShot = ball.isPowerShot || ballSpeedNow > 460;
+
+      // Helper to shatter struck wafer block(s) and drop 3-5 collectible Gofret Parçası chunks
+      const shatterGoalWafer = (goalTeam: 'player' | 'opponent', impactY: number) => {
+        const candidates = waferBlocks.filter(
+          (b) => b.team === goalTeam && b.hp > 0
+        );
+        if (candidates.length > 0) {
+          // Pick closest active block to ball Y
+          candidates.sort(
+            (a, b) =>
+              Math.abs(a.y + a.h / 2 - impactY) - Math.abs(b.y + b.h / 2 - impactY)
+          );
+          const targetBlk = candidates[0];
+          targetBlk.hp = Math.max(0, targetBlk.hp - 1);
+          targetBlk.hitFlash = 0.28;
+        }
+        soundEngine.playWaferCrack();
+        const dropX = goalTeam === 'opponent' ? PITCH_RIGHT - 8 : PITCH_LEFT + 8;
+        const dropDir = goalTeam === 'opponent' ? -1 : 1;
+        spawnWaferDrops(dropX, impactY, dropDir);
+        shakeTimer = 0.18;
+      };
+
+      // 1. Check Post / Frame wafer blocks (never block inside mouth; shatter if hit by fast/power shot)
+      for (const blk of waferBlocks) {
+        if (blk.role !== 'post' || blk.hp <= 0) continue;
         const closestX = Math.max(blk.x, Math.min(ball.x, blk.x + blk.w));
         const closestY = Math.max(blk.y, Math.min(ball.y, blk.y + blk.h));
         const dx = ball.x - closestX;
         const dy = ball.y - closestY;
-
         if (dx * dx + dy * dy <= ball.radius * ball.radius) {
-          if (ball.isPowerShot && blk.team === 'opponent') {
+          if (isHeavyShot && blk.team === 'opponent') {
             blk.hp = Math.max(0, blk.hp - 1);
-            blk.hitFlash = 0.25;
+            blk.hitFlash = 0.28;
             soundEngine.playWaferCrack();
-            spawnWaferDrops(blk.x, blk.y + blk.h / 2, -1);
-            shakeTimer = 0.2;
+            spawnWaferDrops(PITCH_RIGHT - 6, blk.y + blk.h / 2, -1);
+            shakeTimer = 0.16;
           }
-          // Rebound inside goal backboard
-          ball.vx = -ball.vx * 0.45;
-          ball.x = blk.team === 'opponent' ? blk.x - ball.radius - 2 : blk.x + blk.w + ball.radius + 2;
+          // Ricochet off the goalpost
+          ball.vy = ball.y < blk.y + blk.h / 2 ? -Math.abs(ball.vy) * 0.7 - 80 : Math.abs(ball.vy) * 0.7 + 80;
+          ball.vx = blk.team === 'opponent' ? -Math.abs(ball.vx) * 0.65 : Math.abs(ball.vx) * 0.65;
+          ball.ownerId = null;
         }
       }
 
-      // Left / Right Endline & Goal Check
-      const inGoalMouth = ball.y > GOAL_TOP && ball.y < GOAL_BOTTOM;
-
-      if (ball.x - ball.radius < PITCH_LEFT) {
+      // 2. Instant Goal Detection as soon as ball crosses the goal line inside the goal mouth
+      if (ball.x <= PITCH_LEFT - 2) {
         if (inGoalMouth) {
-          if (ball.x < PITCH_LEFT - 14) {
-            // Opponent scored!
-            opponentGoals += 1;
-            goalBanner = `RAKİP GOLÜ! (${matchConfig.opponent.name})`;
-            goalCelebrationTimer = 2.4;
-            spawnCandyRain();
-            soundEngine.playGoalCelebration();
+          // Opponent scored!
+          ball.ownerId = null;
+          ball.vx = Math.max(-180, Math.min(-40, ball.vx * 0.35));
+          ball.vy *= 0.35;
+          if (isHeavyShot) {
+            shatterGoalWafer('player', ball.y);
           }
+          opponentGoals += 1;
+          goalBanner = `RAKİP GOLÜ! (${matchConfig.opponent.name})`;
+          celebratingTeam = 'opponent';
+          celebratingScorerId =
+            ball.lastTouchTeam === 'opponent' && ball.lastTouchId
+              ? ball.lastTouchId
+              : players.find((p) => p.team === 'opponent' && !p.isGk)?.id ?? null;
+          celebrationElapsed = 0;
+          celebrationDanceIndex = Math.floor(Math.random() * DANCE_NAMES.length);
+          fireworkCooldown = 0.22;
+          goalCelebrationTimer = 2.8;
+          spawnCandyRain();
+          spawnCandyFireworks(PITCH_LEFT + 70, ball.y, 30);
+          soundEngine.playGoalCelebration();
         } else {
-          // Bounce off left endline
+          // Bounce off left endline outside goal
           ball.x = PITCH_LEFT + ball.radius;
           ball.vx = Math.abs(ball.vx) * 0.75;
           ball.ownerId = null;
         }
-      } else if (ball.x + ball.radius > PITCH_RIGHT) {
+      } else if (ball.x >= PITCH_RIGHT + 2) {
         if (inGoalMouth) {
-          if (ball.x > PITCH_RIGHT + 14) {
-            // Player scored!
-            if (ball.isPowerShot) {
-              // Extra wafer shatter when scoring with Power Shot!
-              soundEngine.playWaferCrack();
-              spawnWaferDrops(PITCH_RIGHT + 14, ball.y, -1);
-            }
-            playerGoals += 1;
-            const scorerName = ball.lastTouchTeam === 'player' && ball.lastTouchName ? ball.lastTouchName : 'Tatlı Yıldız';
-            scorers.push(scorerName);
-            goalBanner = `GOOOOL! ${scorerName}`;
-            goalCelebrationTimer = 2.5;
-            spawnCandyRain();
-            soundEngine.playGoalCelebration();
+          // Player scored immediately!
+          ball.ownerId = null;
+          ball.vx = Math.min(180, Math.max(40, ball.vx * 0.35));
+          ball.vy *= 0.35;
+          if (isHeavyShot) {
+            shatterGoalWafer('opponent', ball.y);
           }
+          playerGoals += 1;
+          const scorerName =
+            ball.lastTouchTeam === 'player' && ball.lastTouchName
+              ? ball.lastTouchName
+              : 'Tatlı Yıldız';
+          scorers.push(scorerName);
+          goalBanner = `GOOOOL! ${scorerName}`;
+          celebratingTeam = 'player';
+          celebratingScorerId =
+            ball.lastTouchTeam === 'player' && ball.lastTouchId
+              ? ball.lastTouchId
+              : controlledId;
+          celebrationElapsed = 0;
+          celebrationDanceIndex = Math.floor(Math.random() * DANCE_NAMES.length);
+          fireworkCooldown = 0.2;
+          goalCelebrationTimer = 2.8;
+          spawnCandyRain();
+          spawnCandyFireworks(PITCH_RIGHT - 70, ball.y, 34);
+          soundEngine.playGoalCelebration();
         } else {
-          // Bounce off right endline
+          // Bounce off right endline outside goal
           ball.x = PITCH_RIGHT - ball.radius;
           ball.vx = -Math.abs(ball.vx) * 0.75;
           ball.ownerId = null;
@@ -1237,7 +1472,11 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
         ctx.fillRect(blk.x, blk.y, blk.w, blk.h);
         // Cream filling layer
         ctx.fillStyle = '#FFF7EB';
-        ctx.fillRect(blk.x + 7, blk.y + 2, 7, blk.h - 4);
+        if (blk.role === 'post') {
+          ctx.fillRect(blk.x + 2, blk.y + 4, blk.w - 4, 4);
+        } else {
+          ctx.fillRect(blk.x + 5, blk.y + 2, 6, blk.h - 4);
+        }
         // Wafer border
         ctx.strokeStyle = '#92400E';
         ctx.lineWidth = 2;
@@ -1292,31 +1531,131 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
         ctx.restore();
       }
 
-      // 6. PARTICLES (chocolate drips, wafer crumbs, sparks)
+      // 6. PARTICLES (chocolate drips, wafer crumbs, glowing candy sparks)
       for (const pt of particles) {
         const alpha = Math.max(0, 1 - pt.life / pt.maxLife);
+        ctx.save();
         ctx.globalAlpha = alpha;
         ctx.fillStyle = pt.color;
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
-        ctx.fill();
+        if (pt.kind === 'spark') {
+          ctx.shadowColor = pt.color;
+          ctx.shadowBlur = 10;
+          ctx.translate(pt.x, pt.y);
+          ctx.rotate(pt.life * 8);
+          ctx.beginPath();
+          for (let s = 0; s < 4; s++) {
+            const a = (s * Math.PI) / 2;
+            ctx.lineTo(Math.cos(a) * pt.size * 1.4, Math.sin(a) * pt.size * 1.4);
+            ctx.lineTo(
+              Math.cos(a + Math.PI / 4) * pt.size * 0.45,
+              Math.sin(a + Math.PI / 4) * pt.size * 0.45
+            );
+          }
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
       }
       ctx.globalAlpha = 1;
 
-      // 7. PLAYERS
+      // 7. PLAYERS (with sweet goal-celebration dance animations!)
       const sortedPlayers = [...players].sort((a, b) => a.y - b.y);
-      for (const p of sortedPlayers) {
+      sortedPlayers.forEach((p, playerDrawIdx) => {
         const isControlled = p.id === controlledId;
         const isPressingMate = pressActive && p.id === pressingMateId;
+        const isCelebrating = goalCelebrationTimer > 0 && p.team === celebratingTeam;
+        const isScorer = isCelebrating && p.id === celebratingScorerId;
 
-        // Shadow
+        // Compute dance offsets, squash/stretch, tilt, and accessories
+        let danceDx = 0;
+        let danceHopY = 0;
+        let danceRot = 0;
+        let scaleX = 1;
+        let scaleY = 1;
+        const phase = p.jerseyNumber * 0.65;
+
+        if (isCelebrating) {
+          const t = celebrationElapsed;
+          if (celebrationDanceIndex === 0) {
+            // Sütlaç Zıplaması: bouncy pudding hop with squash-and-stretch
+            const wave = Math.abs(Math.sin(t * 9.5 + phase));
+            danceHopY = -wave * (isScorer ? 24 : 18);
+            scaleY = 0.88 + wave * 0.24;
+            scaleX = 1.12 - wave * 0.16;
+            danceRot = Math.sin(t * 9.5 + phase) * 0.24;
+          } else if (celebrationDanceIndex === 1) {
+            // Lokum Dansı: groovy samba shimmy & hip wiggle
+            danceDx = Math.sin(t * 11 + phase) * 8;
+            danceHopY = -Math.abs(Math.cos(t * 11 + phase)) * 10;
+            danceRot = Math.sin(t * 11 + phase) * 0.34;
+          } else if (celebrationDanceIndex === 2) {
+            // Karamel Kayışı: scorer holds a slick knee-slide pose while mates leap
+            if (isScorer) {
+              danceHopY = 3 + Math.sin(t * 14) * 1.5;
+              danceRot = (p.team === 'player' ? 1 : -1) * 0.32;
+              scaleX = 1.12;
+              scaleY = 0.9;
+            } else {
+              const leap = Math.abs(Math.sin(t * 8.5 + phase));
+              danceHopY = -leap * 16;
+              danceRot = Math.sin(t * 8.5 + phase) * 0.22;
+            }
+          } else {
+            // Şeker Halayı: synchronized rhythmic circle bounce & shoulder sway
+            const halayWave = Math.abs(Math.sin(t * 8.2 + playerDrawIdx * 0.35));
+            danceHopY = -halayWave * 14;
+            danceDx = Math.sin(t * 4.1 + playerDrawIdx * 0.35) * 5;
+            danceRot = Math.sin(t * 8.2 + playerDrawIdx * 0.35) * 0.2;
+          }
+        }
+
+        const drawX = p.x + danceDx;
+        const drawY = p.y + danceHopY;
+
+        // Shadow (shrinks slightly as player jumps higher!)
+        const jumpScale = Math.max(0.55, 1 + danceHopY / 45);
         ctx.fillStyle = 'rgba(26, 11, 7, 0.35)';
         ctx.beginPath();
-        ctx.ellipse(p.x, p.y + 13, 13, 6, 0, 0, Math.PI * 2);
+        ctx.ellipse(drawX, p.y + 13, 13 * jumpScale, 6 * jumpScale, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        // Controlled ring
-        if (isControlled) {
+        // Scorer golden rotating starlight spotlight + rainbow sugar ring
+        if (isScorer) {
+          ctx.save();
+          ctx.translate(drawX, p.y + 11);
+          const haloPulse = 1 + 0.14 * Math.sin(celebrationElapsed * 10);
+          ctx.strokeStyle = '#FDE047';
+          ctx.lineWidth = 3.5;
+          ctx.shadowColor = '#FBBF24';
+          ctx.shadowBlur = 16;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, 24 * haloPulse, 11 * haloPulse, 0, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.strokeStyle = '#F472B6';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([5, 5]);
+          ctx.beginPath();
+          ctx.ellipse(0, 0, 31 * haloPulse, 14 * haloPulse, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        } else if (isCelebrating && celebrationDanceIndex === 3) {
+          // Şeker Halayı pulsing candy glow ring under teammates
+          const hueColor = playerDrawIdx % 2 === 0 ? '#38BDF8' : '#FB7185';
+          ctx.save();
+          ctx.strokeStyle = hueColor;
+          ctx.lineWidth = 2.5;
+          ctx.globalAlpha = 0.75;
+          ctx.beginPath();
+          ctx.ellipse(drawX, p.y + 11, 19, 9, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        } else if (isControlled && goalCelebrationTimer <= 0) {
+          // Controlled ring
           ctx.strokeStyle = '#FDE047';
           ctx.lineWidth = 3;
           ctx.beginPath();
@@ -1325,7 +1664,7 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
         }
 
         // Glowing red/orange pulsing ring under pressing teammate
-        if (isPressingMate) {
+        if (isPressingMate && goalCelebrationTimer <= 0) {
           const pulse = 0.5 + 0.5 * Math.sin(riverAnimPhase * 9);
           const ringRx = 19 + pulse * 5;
           const ringRy = 10 + pulse * 2.5;
@@ -1340,7 +1679,7 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
           ctx.restore();
         }
 
-        // Jersey body
+        // Jersey body + celebratory dancing hands / props
         const fill =
           p.team === 'player'
             ? p.isGk
@@ -1351,11 +1690,54 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
               : matchConfig.opponent.primaryColor;
         const rim = p.team === 'player' ? '#FFFBEB' : matchConfig.opponent.secondaryColor;
 
+        ctx.save();
+        ctx.translate(drawX, drawY);
+        ctx.rotate(danceRot);
+        ctx.scale(scaleX, scaleY);
+
+        // Cute celebratory arms / candy props during goal dance
+        if (isCelebrating) {
+          const waveY = -8 + Math.sin(celebrationElapsed * 14 + phase) * 5;
+          ctx.strokeStyle = rim;
+          ctx.lineWidth = 3;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(-11, -1);
+          ctx.lineTo(-18, waveY);
+          ctx.moveTo(11, -1);
+          ctx.lineTo(18, -waveY - 6);
+          ctx.stroke();
+
+          if (celebrationDanceIndex === 1) {
+            // Lokum Dansı colorful candy pompoms
+            ctx.fillStyle = '#EC4899';
+            ctx.beginPath();
+            ctx.arc(-19, waveY, 4.2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#38BDF8';
+            ctx.beginPath();
+            ctx.arc(19, -waveY - 6, 4.2, 0, Math.PI * 2);
+            ctx.fill();
+          } else if (celebrationDanceIndex === 3) {
+            // Şeker Halayı white/pink fluttering handkerchief ("Mendil")
+            ctx.fillStyle = '#FFF1F2';
+            ctx.strokeStyle = '#FB7185';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.moveTo(18, -waveY - 6);
+            ctx.lineTo(26, -waveY - 12);
+            ctx.lineTo(24, -waveY - 2);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
+
         ctx.fillStyle = fill;
         ctx.strokeStyle = rim;
         ctx.lineWidth = 2.5;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, 13, 0, Math.PI * 2);
+        ctx.arc(0, 0, 13, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
 
@@ -1364,23 +1746,63 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
         ctx.font = '800 11px "Barlow Condensed", sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(String(p.jerseyNumber), p.x, p.y + 0.5);
+        ctx.fillText(String(p.jerseyNumber), 0, 0.5);
 
-        // Name tag for controlled player, pressing teammate, or ball carrier
-        if (isPressingMate) {
+        // Mini golden celebration crown on the scorer
+        if (isScorer) {
+          ctx.fillStyle = '#FDE047';
+          ctx.strokeStyle = '#B45309';
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          ctx.moveTo(-7, -14);
+          ctx.lineTo(-8, -22);
+          ctx.lineTo(-3, -18);
+          ctx.lineTo(0, -24);
+          ctx.lineTo(3, -18);
+          ctx.lineTo(8, -22);
+          ctx.lineTo(7, -14);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+
+        ctx.restore();
+
+        // Name tag / celebration cheer callouts
+        if (isCelebrating && (isScorer || p.jerseyNumber % 3 === 0)) {
+          const cheerText = isScorer
+            ? 'GOOOOL!'
+            : CELEBRATION_CHEERS[(p.jerseyNumber + celebrationDanceIndex) % CELEBRATION_CHEERS.length];
+          const floatOffset = Math.sin(celebrationElapsed * 8 + phase) * 3;
+          const tagY = drawY - (isScorer ? 38 : 28) + floatOffset;
+          ctx.fillStyle = isScorer ? 'rgba(217, 119, 6, 0.95)' : 'rgba(190, 24, 93, 0.9)';
+          ctx.fillRect(drawX - 34, tagY - 8, 68, 16);
+          ctx.strokeStyle = '#FEF08A';
+          ctx.lineWidth = 1.2;
+          ctx.strokeRect(drawX - 34, tagY - 8, 68, 16);
+          ctx.fillStyle = '#FFFBEB';
+          ctx.font = '800 10px "Plus Jakarta Sans", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(cheerText, drawX, tagY);
+        } else if (isPressingMate && goalCelebrationTimer <= 0) {
           ctx.fillStyle = 'rgba(185, 28, 28, 0.92)';
           ctx.fillRect(p.x - 36, p.y - 31, 72, 16);
           ctx.fillStyle = '#FEF08A';
           ctx.font = '800 10px "Plus Jakarta Sans", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
           ctx.fillText('PRES AKTİF!', p.x, p.y - 23);
-        } else if (isControlled || ball.ownerId === p.id) {
+        } else if ((isControlled || ball.ownerId === p.id) && goalCelebrationTimer <= 0) {
           ctx.fillStyle = 'rgba(22, 11, 7, 0.85)';
           ctx.fillRect(p.x - 40, p.y - 30, 80, 15);
           ctx.fillStyle = isControlled ? '#FDE047' : '#FFF8F0';
           ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
           ctx.fillText(p.shortName, p.x, p.y - 22.5);
         }
-      }
+      });
 
       // 8. ICE CREAM BALL (Vanilla or "Çikolatalı Dondurma" 1.5x state)
       // Shadow
@@ -1459,6 +1881,22 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
           ctx.lineTo(c.size * 0.9, 4);
           ctx.closePath();
           ctx.fill();
+        } else if (c.shape === 'star') {
+          ctx.beginPath();
+          for (let s = 0; s < 5; s++) {
+            const outerA = (s * 2 * Math.PI) / 5 - Math.PI / 2;
+            const innerA = outerA + Math.PI / 5;
+            const rOuter = c.size * 0.65;
+            const rInner = c.size * 0.28;
+            if (s === 0) {
+              ctx.moveTo(Math.cos(outerA) * rOuter, Math.sin(outerA) * rOuter);
+            } else {
+              ctx.lineTo(Math.cos(outerA) * rOuter, Math.sin(outerA) * rOuter);
+            }
+            ctx.lineTo(Math.cos(innerA) * rInner, Math.sin(innerA) * rInner);
+          }
+          ctx.closePath();
+          ctx.fill();
         } else {
           ctx.beginPath();
           ctx.arc(0, 0, c.size * 0.52, 0, Math.PI * 2);
@@ -1473,17 +1911,33 @@ export const MatchCanvas: React.FC<MatchCanvasProps> = ({
 
       // 10. CELEBRATION / GOLDEN GOAL / PRES CALLOUT BANNER
       if (goalBanner) {
-        ctx.fillStyle = 'rgba(22, 11, 7, 0.84)';
-        ctx.fillRect(CANVAS_W / 2 - 280, CANVAS_H / 2 - 48, 560, 96);
+        const hasDance = Boolean(celebratingTeam);
+        const boxW = 580;
+        const boxH = hasDance ? 114 : 96;
+        const boxX = CANVAS_W / 2 - boxW / 2;
+        const boxY = hasDance ? PITCH_TOP + 22 : CANVAS_H / 2 - boxH / 2;
+
+        ctx.fillStyle = 'rgba(22, 11, 7, 0.86)';
+        ctx.fillRect(boxX, boxY, boxW, boxH);
         ctx.strokeStyle = '#FBBF24';
         ctx.lineWidth = 4;
-        ctx.strokeRect(CANVAS_W / 2 - 280, CANVAS_H / 2 - 48, 560, 96);
+        ctx.strokeRect(boxX, boxY, boxW, boxH);
 
         ctx.fillStyle = '#FDE047';
-        ctx.font = '800 44px "Barlow Condensed", sans-serif';
+        ctx.font = '800 42px "Barlow Condensed", sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(goalBanner, CANVAS_W / 2, CANVAS_H / 2);
+        ctx.fillText(goalBanner, CANVAS_W / 2, hasDance ? boxY + 42 : CANVAS_H / 2);
+
+        if (hasDance) {
+          ctx.fillStyle = '#FBCFE8';
+          ctx.font = '700 15px "Plus Jakarta Sans", sans-serif';
+          ctx.fillText(
+            `Kutlama Dansı: ${DANCE_NAMES[celebrationDanceIndex]}  •  Değiştir: Boşluk / Şut`,
+            CANVAS_W / 2,
+            boxY + 86
+          );
+        }
       } else if (pressBannerTimer > 0 && pressActive) {
         ctx.fillStyle = 'rgba(153, 27, 27, 0.88)';
         ctx.fillRect(CANVAS_W / 2 - 110, PITCH_TOP + 12, 220, 34);
